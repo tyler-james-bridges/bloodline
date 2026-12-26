@@ -40,7 +40,7 @@ fn sync(root: str) needs { std.sys.Process, std.sys.Stdio }
 }
 
 fn usage() -> str {
-    "Bloodline 0.1.0 | Version control for agent memory\nUsage: bloodline sync | search TEXT | read PATH | check | audit | history [PATH]\nSet BLOODLINE_HOME to your Git checkout (default: ~/agent-kb).\n"
+    "Bloodline 0.2.0 | Version control for agent memory\nUsage: bloodline sync | search TEXT | read PATH | check | audit | history [PATH]\n       bloodline propose [TEXT | --resolve ID] | doctor\nSet BLOODLINE_HOME to your Git checkout (default: ~/agent-kb).\n"
 }
 
 pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
@@ -51,7 +51,7 @@ pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
             return
         }
         let op = args[0].clone()
-        if op == "--version" { std.sys.Stdio.write_out("0.1.0\n")?; return }
+        if op == "--version" { std.sys.Stdio.write_out("0.2.0\n")?; return }
         let home = std.sys.Env.var("HOME") ?? ""
         let root = std.sys.Env.var("BLOODLINE_HOME") ?? "$home/agent-kb"
         if root.is_empty() || !std.sys.Fs.exists(std.path.join(root, ".git"))? {
@@ -64,7 +64,11 @@ pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
         if !files.contains("INDEX.md") { reject("missing INDEX.md at HEAD")? }
         let arg = args.get_cloned(1) ?? ""
         let path = record(arg)
-        if op == "read" && args.len() == 2 {
+        if op == "doctor" && args.len() == 1 {
+            doctor(root, home, rev, files)?
+        } else if op == "propose" {
+            propose(root, args)?
+        } else if op == "read" && args.len() == 2 {
             if !files.contains(path) { reject("unknown record: $path")? }
             std.sys.Stdio.write_out(git(root, ["cat-file", "blob", "$rev:$path"])?)?
         } else if op == "search" && args.len() == 2 && !arg.trim().is_empty() {
@@ -79,6 +83,7 @@ pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
                 std.sys.Stdio.write_out("Pulse Check | KB commits over the last seven days\n")?
                 let recent = git(root, ["log", "--since=7 days ago", "--oneline", rev.clone()])?
                 std.sys.Stdio.write_out(recent)?
+                pending(root)?
                 let prompt = git(root, ["cat-file", "blob", "$rev:prompts/weekly-audit.md"])?
                 std.sys.Stdio.write_out("\n$prompt\n")?
             }
