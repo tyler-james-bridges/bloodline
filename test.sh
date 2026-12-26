@@ -21,6 +21,23 @@ reject() {
     fi
 }
 ./bloodline check
+git -C "$BLOODLINE_HOME" config --local bloodline.daily "$(date +%s)"
+./bloodline doctor > "$tmp/health"
+grep -F '[ok] HEAD matches origin/main' "$tmp/health"
+grep -F '[ok] daily review receipt' "$tmp/health"
+grep -F '[unknown] No valid weekly' "$tmp/health"
+id=$(./bloodline propose 'INDEX.md: document the review prompt' | awk '{print $2}')
+test -n "$id"
+./bloodline propose | grep -F "$id=INDEX.md: document the review prompt"
+./bloodline audit | grep -F "$id=INDEX.md: document the review prompt"
+test -z "$(git -C "$BLOODLINE_HOME" status --porcelain)"
+reject propose --resolve '../INDEX'
+reject propose '  '
+reject propose 'two
+lines'
+./bloodline propose --resolve "$id"
+reject propose --resolve "$id"
+if ./bloodline propose | grep -F "$id="; then exit 1; fi
 ./bloodline read INDEX | cmp - "$tmp/source/INDEX.md"
 ./bloodline search 'pulse check' | grep -q '^INDEX.md:'
 ./bloodline history INDEX | grep -q 'Index Pulse Check'
@@ -29,6 +46,7 @@ reject read ../INDEX
 reject read missing
 echo '[Removed](removed.md)' >> "$tmp/source/INDEX.md"
 repo commit -qam 'Exercise broken link detection'
+reject doctor
 touch "$BLOODLINE_HOME/untracked"
 reject sync
 rm "$BLOODLINE_HOME/untracked"

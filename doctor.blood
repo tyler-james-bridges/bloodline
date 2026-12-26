@@ -1,0 +1,63 @@
+namespace bloodline
+
+fn probe(root: str, program: str, move args: Vec<str>) -> Option<str>
+    needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.cwd = root.clone()
+    cmd.args = move args
+    cmd.timeout_ns = 15000000000
+    let result: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if result is .Some(out) && !out.timed_out { return .Some(out.stdout) }
+    .None
+}
+
+fn report(label: str, ok: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let state = if ok { "ok" } else { "check" }
+    std.sys.Stdio.write_out("[$state] $label\n")?
+}
+
+fn configured(file: str) -> bool needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(file)
+    if text is .Some(s) { return s.contains("bloodline") }
+    false
+}
+
+fn receipt(root: str, name: str, days: i64)
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let raw = probe(root, "git", ["config", "--local", "--get", "bloodline.$name"]) ?? ""
+    let stamp: Option<i64> = try std.num.parse_i64(raw.trim())
+    let now = std.time.wall_ns() / 1000000000
+    if stamp is .Some(t) && t > 0 && t <= now {
+        report("$name review receipt within $days days", now - t <= days * 86400)?
+    } else {
+        std.sys.Stdio.write_out("[unknown] No valid $name review receipt\n")?
+    }
+}
+
+fn doctor(root: str, home: str, rev: str, files: Vec<str>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock }
+    fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let local = git(root, ["branch", "--show-current"])?.trim() == "main" &&
+        git(root, ["status", "--porcelain"])?.is_empty()
+    report("Clean main checkout", local)?
+    let remote = probe(root, "git", ["-c", "credential.interactive=false", "ls-remote",
+        "--exit-code", "origin", "refs/heads/main"]) ?? ""
+    report("Read access to origin/main", !remote.is_empty())?
+    let synced = remote.starts_with("$rev\t")
+    report("HEAD matches origin/main", synced)?
+    report("Gitleaks on PATH", probe(root, "gitleaks", ["version"]).is_some())?
+    let names: Vec<str> = ["pre-commit", "pre-push"]
+    for name in names {
+        let path = git(root, ["rev-parse", "--git-path", "hooks/$name"])?.trim()
+        report("Executable $name hook", probe(root, "test", ["-x", path]).is_some())?
+    }
+    report("Claude Code instructions", configured("$home/.claude/CLAUDE.md"))?
+    report("OpenCode instructions", configured("$home/.config/opencode/AGENTS.md"))?
+    report("Grok CLI installed", probe(root, "grok", ["--version"]).is_some())?
+    report("Weekly audit prompt", files.contains("prompts/weekly-audit.md"))?
+    receipt(root, "daily", 2)?
+    receipt(root, "weekly", 8)?
+    std.sys.Stdio.write_out("Verify future runs in the scheduler and agent logins separately.\n")?
+    validate(root, rev, files)?
+    if !local || !synced { reject("check the working tree and remote before syncing")? }
+}
