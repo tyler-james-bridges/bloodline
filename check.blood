@@ -1,0 +1,82 @@
+namespace bloodline
+
+fn metadata(text: str) -> i64 fails { std.Malformed } {
+    let lines = text.lines()
+    if lines.is_empty() || lines[0] != "---" { fail std.Malformed { at: 0 } }
+    let fields = Map.new<str, str>()
+    for i in 1..lines.len() {
+        if lines[i] == "---" {
+            let status = fields.lookup("status") ?? ""
+            let tags = fields.lookup("tags") ?? ""
+            let owner = fields.lookup("owner") ?? ""
+            if status != "active" && status != "draft" && status != "archived" { break }
+            if owner.is_empty() || !tags.starts_with("[") || !tags.ends_with("]") { break }
+            let date = std.time.parse_date(fields.lookup("updated") ?? "")?
+            return std.time.days_from_civil(date)
+        }
+        let pair = lines[i].split(": ")
+        if pair.len() != 2 || fields.contains(pair[0]) { break }
+        fields.insert(pair[0].clone(), pair[1].trim())
+    }
+    fail std.Malformed { at: 0 }
+}
+
+fn links(doc: str, text: str, files: Vec<str>, mut indexed: Set<str>) -> u64
+    needs { std.sys.Stdio } {
+    let errors: u64 = 0
+    let dir = std.path.parent(doc) ?? "."
+    let fenced = false
+    for line in text.lines() {
+        if line.trim().starts_with("```") { fenced = !fenced; continue }
+        if fenced { continue }
+        let parts = line.split("](")
+        for i in 1..parts.len() {
+            let target = parts[i].split(")")[0].trim()
+            if target.contains("://") || target.starts_with("mailto:") { continue }
+            let path = std.path.normalize(std.path.join(dir, target))
+            if target.is_empty() || target.starts_with("/") || path.starts_with("../") ||
+                path == ".." || !files.contains(path) {
+                std.sys.Stdio.eprintln("$doc: broken or unsupported link: $target")
+                errors += 1
+            } else if doc == "INDEX.md" && parts[i - 1].contains("[") {
+                let _ = indexed.insert(path)
+            }
+        }
+    }
+    errors
+}
+
+fn validate(root: str, rev: str, files: Vec<str>)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let indexed = Set.new<str>()
+    let today = std.time.wall_ns() / 86400000000000
+    let errors: u64 = 0
+    let count: u64 = 0
+    let stale: u64 = 0
+    for doc in files {
+        if !doc.ends_with(".md") { continue }
+        count += 1
+        let text = git(root, ["cat-file", "blob", "$rev:$doc"])?
+        errors += links(doc, text, files, mut indexed)
+        let result = try metadata(text)
+        if result is .Ok(day) {
+            if today - day > 60 {
+                std.sys.Stdio.eprintln("::warning file=$doc::Stale: ${today - day} days old")
+                stale += 1
+            }
+        } else {
+            std.sys.Stdio.eprintln("$doc: invalid frontmatter")
+            errors += 1
+        }
+    }
+    for doc in files {
+        if !doc.ends_with(".md") { continue }
+        if !indexed.contains(doc) {
+            std.sys.Stdio.eprintln("INDEX.md: missing $doc")
+            errors += 1
+        }
+    }
+    std.sys.Stdio.write_out("Checked $count documents: $errors errors, $stale stale\n")?
+    if errors > 0 || files.is_empty() { fail std.Malformed { at: 0 } }
+}

@@ -1,0 +1,90 @@
+namespace bloodline
+
+fn reject(message: str) needs { std.sys.Stdio } fails { std.Malformed } {
+    std.sys.Stdio.eprintln("bloodline: $message")
+    fail std.Malformed { at: 0 }
+}
+
+fn git(root: str, move args: Vec<str>) -> str
+    needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("git")
+    cmd.cwd = root.clone()
+    cmd.args = move args
+    cmd.stderr = .Inherit
+    try { std.sys.Process.run(cmd)?.stdout } catch {
+        std.sys.Nonzero { output } => {
+            if cmd.args[0] == "grep" && output.status is .Code { code: 1 } {
+                return ""
+            }
+            fail std.sys.Nonzero { output }
+        },
+        _ => ?,
+    }
+}
+
+fn record(name: str) -> str {
+    if name.ends_with(".md") { name.clone() } else { "$name.md" }
+}
+
+fn sync(root: str) needs { std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let branch = git(root, ["branch", "--show-current"])?.trim()
+    if branch != "main" || !git(root, ["status", "--porcelain"])?.is_empty() {
+        reject("sync requires a clean main branch")?
+    }
+    let _ = git(root, ["fetch", "origin", "main"])?
+    let ahead = git(root, ["rev-list", "--count", "FETCH_HEAD..HEAD"])?.trim()
+    if ahead != "0" { reject("local commits found; reconcile manually")? }
+    let output = git(root, ["merge", "--ff-only", "FETCH_HEAD"])?
+    std.sys.Stdio.write_out(output)?
+}
+
+fn usage() -> str {
+    "Bloodline 0.1.0 | Version control for agent memory\nUsage: bloodline sync | search TEXT | read PATH | check | audit | history [PATH]\nSet BLOODLINE_HOME to your Git checkout (default: ~/agent-kb).\n"
+}
+
+pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
+            std.sys.Stdio.write_out(usage())?
+            return
+        }
+        let op = args[0].clone()
+        if op == "--version" { std.sys.Stdio.write_out("0.1.0\n")?; return }
+        let home = std.sys.Env.var("HOME") ?? ""
+        let root = std.sys.Env.var("BLOODLINE_HOME") ?? "$home/agent-kb"
+        if root.is_empty() || !std.sys.Fs.exists(std.path.join(root, ".git"))? {
+            reject("set BLOODLINE_HOME to a Git checkout")?
+        }
+        let _ = git(root, ["cat-file", "-e", "HEAD:INDEX.md"])?
+        if op == "sync" && args.len() == 1 { sync(root)?; return }
+        let rev = git(root, ["rev-parse", "--verify", "HEAD"])?.trim()
+        let files = git(root, ["ls-tree", "-rz", "--name-only", rev.clone()])?.split("\0")
+        if !files.contains("INDEX.md") { reject("missing INDEX.md at HEAD")? }
+        let arg = args.get_cloned(1) ?? ""
+        let path = record(arg)
+        if op == "read" && args.len() == 2 {
+            if !files.contains(path) { reject("unknown record: $path")? }
+            std.sys.Stdio.write_out(git(root, ["cat-file", "blob", "$rev:$path"])?)?
+        } else if op == "search" && args.len() == 2 && !arg.trim().is_empty() {
+            let matches = git(root, ["grep", "-inIF", "-e", arg.clone(), rev.clone(), "--", "*.md"])?
+            std.sys.Stdio.write_out(matches.replace("$rev:", ""))?
+        } else if op == "history" && args.len() <= 2 {
+            let log: Vec<str> = ["--literal-pathspecs", "log", "-20", "--oneline", rev.clone(), "--"]
+            if args.len() == 2 { log.push(path) }
+            std.sys.Stdio.write_out(git(root, log)?)?
+        } else if (op == "check" || op == "audit") && args.len() == 1 {
+            if op == "audit" {
+                std.sys.Stdio.write_out("Pulse Check | KB commits over the last seven days\n")?
+                let recent = git(root, ["log", "--since=7 days ago", "--oneline", rev.clone()])?
+                std.sys.Stdio.write_out(recent)?
+                let prompt = git(root, ["cat-file", "blob", "$rev:prompts/weekly-audit.md"])?
+                std.sys.Stdio.write_out("\n$prompt\n")?
+            }
+            validate(root, rev, files)?
+        } else {
+            reject(usage())?
+        }
+    }
+}
